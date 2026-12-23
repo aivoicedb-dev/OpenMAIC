@@ -108,7 +108,13 @@ export const PblReport = Type.Object({
 export const PblFile = Type.Object({
   text: Type.String(),
   hash: ContentHash,
-  changes: Type.Array(Type.Object({ start: Seq, end: Seq, kind: Type.String() })),
+  changes: Type.Array(
+    Type.Object({
+      start: Seq,
+      end: Seq,
+      kind: Type.Union([Type.Literal('added'), Type.Literal('modified'), Type.Literal('deleted')]),
+    }),
+  ),
 });
 
 const commandState = Type.Union([
@@ -172,6 +178,23 @@ const view = Type.Object({
   state: Type.Object({
     status: Type.String(),
     journey: Type.Optional(Type.String()),
+    collected: Type.Record(
+      Type.String(),
+      Type.Object({
+        tests: Type.Union([
+          Type.Null(),
+          Type.Object({
+            id: Type.String(),
+            status: Type.Union([
+              Type.Literal('passed'),
+              Type.Literal('failed'),
+              Type.Literal('error'),
+            ]),
+            publicFeedback: Type.Optional(Type.String()),
+          }),
+        ]),
+      }),
+    ),
     position: Type.Object({
       milestoneIndex: Seq,
       stageIndex: Seq,

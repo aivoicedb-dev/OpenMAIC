@@ -13,6 +13,7 @@ import {
   type WorkspaceMutation,
 } from '@/lib/server/sandbox/managed-workspace';
 import { LearningStore, type Study } from './store';
+import { studyTransaction, type StudyAdmission } from './commands';
 import {
   busy,
   digest,
@@ -145,6 +146,7 @@ export async function workbenchCommand(
   principal: OwnerPrincipal,
   id: string,
   command: WorkbenchCommand,
+  admission?: StudyAdmission,
 ) {
   if (
     !command ||
@@ -165,13 +167,9 @@ export async function workbenchCommand(
     );
   // Closing/cancelling is control traffic; it must not wait behind a stalled writer.
   if (command.action === 'stop') {
-    await service.revokePreviews(command.environmentId);
-    for (const cmd of await service.listCommands(command.environmentId))
-      if (['starting', 'running', 'unknown'].includes(cmd.state))
-        await service.cancelCommand(command.environmentId, cmd.id);
-    for (const terminal of await service.listTerminals(command.environmentId))
-      if (terminal.state !== 'closed')
-        await service.closeTerminal(command.environmentId, terminal.id);
+    await service.stopWorkspace(command.environmentId, command.epoch, (apply) =>
+      studyTransaction(store, admission, apply),
+    );
     await notifyDurableAgentEvent(store.pool, { kind: 'session', sessionId: id });
     return { stopped: true };
   }
@@ -201,6 +199,9 @@ export async function workbenchCommand(
                 'WORKBENCH_ACCESS_DENIED',
               );
             await assertEnvironmentWritable(store, id, principal.ownerId, command.environmentId);
+            // A PTY has no replay log. Consume the key immediately before dispatch,
+            // without storing keystrokes or holding a transaction over the network.
+            if (admission) await studyTransaction(store, admission, async () => undefined);
           },
         ),
     );
@@ -277,15 +278,22 @@ export async function workbenchCommand(
       : command.action === 'run'
         ? 'command'
         : 'terminal';
-    if (!receipt)
-      await store.pool.query(
-        'INSERT INTO pbl_v3_commands(study_id,id,hash,result,stage_key) VALUES($1,$2,$3,NULL,$4)',
-        [id, receiptId, hash, stageKey(row)],
-      );
+    if (
+      command.action === 'run' &&
+      (typeof command.text !== 'string' || !command.text.trim() || command.text.length > 16000)
+    )
+      throw sandboxInvalid('Enter a command of at most 16000 characters.');
     const invalidate = async () => {
-      row = await store.transaction((db) =>
-        store.commit(db, row, invalidateWorkspace(row, command.path)),
-      );
+      // File preconditions are checked before this callback. A stale hash must
+      // leave both the shared key and the per-study reservation unused.
+      row = await studyTransaction(store, admission, async (db) => {
+        if (!receipt)
+          await db.query(
+            'INSERT INTO pbl_v3_commands(study_id,id,hash,result,stage_key) VALUES($1,$2,$3,NULL,$4)',
+            [id, receiptId, hash, stageKey(row)],
+          );
+        return store.commit(db, row, invalidateWorkspace(row, command.path));
+      });
     };
     const result = await withLearningWorkspaceAccess(
       {
@@ -309,18 +317,12 @@ export async function workbenchCommand(
             invalidate,
           );
         if (command.action === 'run') {
-          if (
-            typeof command.text !== 'string' ||
-            !command.text.trim() ||
-            command.text.length > 16000
-          )
-            throw sandboxInvalid('Enter a command of at most 16000 characters.');
           await invalidate();
           return service.startCommand(
             environmentId,
             {
               requestId: command.id,
-              command: command.text,
+              command: command.text!,
               timeoutMs: Math.min(300000, (await service.capabilities()).lifetimeMs),
             },
             command.epoch,
@@ -363,4 +365,19 @@ export async function workbenchCommand(
     await notifyDurableAgentEvent(store.pool, { kind: 'session', sessionId: id });
     return result;
   });
+}
+
+/** A terminal belongs to this learner's current environment, even on reconnect. */
+export async function workbenchTerminal(
+  principal: OwnerPrincipal,
+  id: string,
+  environmentId: string,
+  terminalId: string,
+  signal: AbortSignal,
+) {
+  const row = await (await LearningStore.open()).get(id, principal.ownerId);
+  if (row.environment_id !== environmentId)
+    throw sandboxConflict('The learning environment changed.', 'ENVIRONMENT_CHANGED');
+  const service = await SandboxService.forOwner(principal);
+  return service.terminalStream(environmentId, terminalId, signal);
 }
