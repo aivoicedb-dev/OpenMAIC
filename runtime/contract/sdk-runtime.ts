@@ -36,12 +36,14 @@ export interface RequestOptions {
 export class RuntimeApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly reason?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, reason?: string) {
     super(message);
     this.name = 'RuntimeApiError';
     this.status = status;
     this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -54,18 +56,20 @@ export function encodePrincipal(principal: Principal): string {
 }
 
 async function errorOf(response: Response): Promise<RuntimeApiError> {
+  let reason: string | undefined;
   let code = `HTTP_${response.status}`;
   let message = response.statusText || code;
   try {
     const body = (await response.json()) as Partial<ErrorBody>;
     if (body.error && typeof body.error.code === 'string') {
       code = body.error.code;
+      if (typeof body.error.reason === 'string') reason = body.error.reason;
       message = typeof body.error.message === 'string' ? body.error.message : code;
     }
   } catch {
     // Not an ErrorBody: keep the status.
   }
-  return new RuntimeApiError(response.status, code, message);
+  return new RuntimeApiError(response.status, code, message, reason);
 }
 
 /**
