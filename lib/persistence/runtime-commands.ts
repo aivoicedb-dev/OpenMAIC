@@ -79,6 +79,47 @@ export function hashRequest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value, sorted)).digest('hex');
 }
 
+/** Read a receipt before preparing a remote operation. Only acceptCommandIn claims a new key. */
+export async function findAcceptedCommand(
+  db: Queryable,
+  ownerId: string,
+  command: KeyedCommand,
+): Promise<AcceptedCommand | null> {
+  return acceptedByHash(db, ownerId, command, commandHash(command));
+}
+
+function commandHash({ action, target, request }: KeyedCommand) {
+  return hashRequest([action, target ?? null, request ?? null]);
+}
+
+async function acceptedByHash(
+  db: Queryable,
+  ownerId: string,
+  { type, key }: KeyedCommand,
+  hash: string,
+): Promise<AcceptedCommand | null> {
+  const { rows } = await db.query<{ resource_id: string; seq: string; request_hash: string }>(
+    `SELECT resource_id, seq, request_hash
+       FROM runtime_commands
+      WHERE owner_id = ANY(ARRAY(
+              WITH RECURSIVE merged(id) AS (
+                SELECT $1::text
+                UNION
+                SELECT m.from_owner_id
+                  FROM owner_merges m JOIN merged ON m.to_owner_id = merged.id
+              )
+              SELECT id FROM merged))
+        AND resource_type = $2 AND idempotency_key = $3
+      ORDER BY created_at`,
+    [ownerId, type, key],
+  );
+  if (rows.length === 0) return null;
+  // Owners claimed into one account may each have used the key.
+  const same = rows.find((row) => row.request_hash === hash);
+  if (!same) throw new CommandKeyReusedError();
+  return { id: same.resource_id, seq: Number(same.seq), duplicate: true };
+}
+
 /**
  * Apply a command once per key, in the owner's open transaction: a repeat of
  * an accepted command answers what the first one did, and the key with
@@ -91,36 +132,14 @@ export function hashRequest(value: unknown): string {
  * that the key is given back.
  */
 export async function acceptCommandIn(
-  tx: OwnerTransaction,
-  { type, action, target, key, request }: KeyedCommand,
+  tx: Pick<OwnerTransaction, 'actor' | 'db'>,
+  command: KeyedCommand,
   apply: () => Promise<{ id: string; seq: number }>,
 ): Promise<AcceptedCommand> {
   const { ownerId } = tx.actor;
-  const hash = hashRequest([action, target ?? null, request ?? null]);
-
-  const accepted = async (): Promise<AcceptedCommand | null> => {
-    const { rows } = await tx.db.query<{ resource_id: string; seq: string; request_hash: string }>(
-      `SELECT resource_id, seq, request_hash
-         FROM runtime_commands
-        WHERE owner_id = ANY(ARRAY(
-                WITH RECURSIVE merged(id) AS (
-                  SELECT $1::text
-                  UNION
-                  SELECT m.from_owner_id
-                    FROM owner_merges m JOIN merged ON m.to_owner_id = merged.id
-                )
-                SELECT id FROM merged))
-          AND resource_type = $2 AND idempotency_key = $3
-        ORDER BY created_at`,
-      [ownerId, type, key],
-    );
-    if (rows.length === 0) return null;
-    // Owners claimed into one account may each have used the key.
-    const same = rows.find((row) => row.request_hash === hash);
-    if (!same) throw new CommandKeyReusedError();
-    return { id: same.resource_id, seq: Number(same.seq), duplicate: true };
-  };
-
+  const { type, action, key } = command;
+  const hash = commandHash(command);
+  const accepted = () => acceptedByHash(tx.db, ownerId, command, hash);
   const earlier = await accepted();
   if (earlier) return earlier;
   const inserted = await tx.db.query(
