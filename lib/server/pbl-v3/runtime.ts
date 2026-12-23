@@ -746,6 +746,15 @@ export async function collectStudyExecution(
   return { result, transition };
 }
 
+async function evaluationRecorded(store: LearningStore, studyId: string, evaluationId: string) {
+  const result = await store.pool.query(
+    `SELECT 1 FROM pbl_v3_events WHERE study_id=$1 AND event->>'type'='evaluation.recorded'
+     AND event->'evaluation'->>'id'=$2 LIMIT 1`,
+    [studyId, evaluationId],
+  );
+  return result.rows.length > 0;
+}
+
 export async function commandStudy(
   principal: OwnerPrincipal,
   id: string,
@@ -837,16 +846,7 @@ export async function commandStudy(
     if (collecting) {
       const saved = row.state.collected[row.state.position.milestoneId ?? '']?.tests;
       if (!row.evaluation && saved?.id === command.evaluationId) return { collected: true };
-      if (
-        !row.evaluation &&
-        (
-          await store.pool.query(
-            `SELECT 1 FROM pbl_v3_events WHERE study_id=$1 AND event->>'type'='evaluation.recorded'
-         AND event->'evaluation'->>'id'=$2 LIMIT 1`,
-            [id, command.evaluationId],
-          )
-        ).rowCount
-      )
+      if (!row.evaluation && (await evaluationRecorded(store, id, command.evaluationId!)))
         return { collected: true };
       if (
         !row.evaluation &&
@@ -872,6 +872,15 @@ export async function commandStudy(
       if (receipt.hash !== hash)
         throw sandboxConflict('This request ID was already used for a different operation.');
       if (receipt.result !== null) return receipt.result;
+      if (command.type === 'evaluate') {
+        // A crash can leave the dispatch receipt empty even after the worker
+        // collected the test. A retry must never turn that test into a new one.
+        if (row.evaluation?.id === command.id) return { id: command.id, pending: true };
+        if (await evaluationRecorded(store, id, command.id))
+          return { id: command.id, collected: true };
+        if (row.revision !== command.revision)
+          throw sandboxConflict('Progress changed. Refresh before submitting.', 'PROGRESS_CHANGED');
+      }
       if (receipt.stage_key !== stageKey(row))
         throw sandboxConflict('This unfinished request belongs to an earlier learning stage.');
       // Remote operation retries below reuse the original environment / command ID.
@@ -1519,6 +1528,12 @@ export async function commandStudy(
         );
       row = await store.transaction(async (db) => {
         if (compact) await assertTeachingIdle(db, store, row);
+        // Make a new test eligible on the first worker pass, even if the
+        // environment was just checked before admission and the runtime exits.
+        await db.query(
+          'UPDATE sandbox_environments SET maintenance_checked_at=NULL WHERE id=$1 AND owner_id=$2',
+          [requireEnvironment(row), row.owner_id],
+        );
         return store.commit(db, row, testedWorkspace);
       });
       const environmentId = requireEnvironment(row);

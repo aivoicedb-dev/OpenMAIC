@@ -13856,6 +13856,62 @@ describe.skipIf(!url)('PBL v3 teaching runtime with real PG', () => {
     );
   });
 
+  it.each(['unchanged', 'edited'])(
+    'collects a dispatched formal test on restart before a client reconnects (%s files)',
+    async (files) => {
+      const study = await freshStudy();
+      releaseStudyEnvironments(study.id);
+      await advanceTo(study.id, 4);
+      const before = await store.get(study.id, principal.ownerId);
+      const request = { type: 'evaluate', id: randomUUID(), revision: before.revision };
+      // The last maintenance pass ran just before the learner clicked Test.
+      await pool.query(
+        "UPDATE sandbox_environments SET maintenance_checked_at=clock_timestamp() WHERE state<>'destroyed'",
+      );
+      const provider = E2BCompatibleSandboxProvider.prototype;
+      const dispatch = vi.spyOn(provider, 'startCommand');
+      const interrupted = vi
+        .spyOn(provider, 'readCommand')
+        .mockRejectedValueOnce(new Error('Interrupted after dispatch'));
+      onTestFinished(() => {
+        interrupted.mockRestore();
+        dispatch.mockRestore();
+      });
+      await expect(commandStudy(principal, study.id, request)).rejects.toThrow(
+        'Interrupted after dispatch',
+      );
+      if (files === 'edited') {
+        await writeFile(join(mocked.root, before.environment_id!, 'greeting.py'), '# changed\n');
+      }
+
+      // Fresh worker state, no collect command, client polling or reconnect.
+      await Promise.all([maintainLearningEnvironments(), maintainLearningEnvironments()]);
+      const after = await store.get(study.id, principal.ownerId);
+      expect(after.evaluation).toBeNull();
+      expect(after.state.position).toEqual(before.state.position);
+      const retry = () => commandStudy(principal, study.id, request);
+      if (files === 'edited') {
+        expect(after.state.collected.greeting?.tests).toBeNull();
+        await expect(retry()).rejects.toMatchObject({ reason: 'PROGRESS_CHANGED' });
+      } else {
+        expect(after.state.collected.greeting?.tests).toMatchObject({
+          id: request.id,
+          status: 'passed',
+        });
+        await expect(retry()).resolves.toEqual({ id: request.id, collected: true });
+      }
+      await maintainStudy(store, study.id, principal.ownerId);
+      const scores = await pool.query(
+        `SELECT 1 FROM pbl_v3_events WHERE study_id=$1 AND event->>'type'='evaluation.recorded'
+         AND event->'evaluation'->>'id'=$2`,
+        [study.id, request.id],
+      );
+      expect(scores.rowCount).toBe(files === 'edited' ? 0 : 1);
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect((await store.get(study.id, principal.ownerId)).state).toEqual(after.state);
+    },
+  );
+
   it('collects a completed build without an open browser and makes collection idempotent', async () => {
     const lab = installedProject({ id: 'greeting-python-lab', version: '1.1.0' });
     const fresh = await freshStudy(lab);
