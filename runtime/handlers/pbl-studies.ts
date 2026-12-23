@@ -144,13 +144,8 @@ export const pblStudyHandlers = {
   getPblBoard: pblRead<'getPblBoard'>(async ({ caller, params, query }) => {
     const id = params.id!;
     await authorizeStudy(caller.principal, id);
-    const { whiteboard, lastSeq } = await readStudyBoard(
-      caller.principal,
-      id,
-      query.boardSession,
-      query.seq,
-    );
-    return json(200, { whiteboard: whiteboard ? { ...whiteboard } : null, lastSeq });
+    const board = await readStudyBoard(caller.principal, id, query.boardSession, query.seq);
+    return json(200, { ...board, whiteboard: board.whiteboard ? { ...board.whiteboard } : null });
   }),
   getPblFile: pblRead<'getPblFile'>(async ({ caller, params, query }) => {
     const id = params.id!;

@@ -3,7 +3,7 @@
  * TypeBox schemas in runtime/contract; do not edit.
  */
 
-export const CONTRACT_VERSION = '0.12.0';
+export const CONTRACT_VERSION = '0.13.0';
 
 export const IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
 export const PRINCIPAL_HEADER = 'x-openmaic-principal';
@@ -2617,6 +2617,8 @@ export interface RuntimeClientOptions {
   /** With the service key: the owner the call acts for, sent in the principal header. */
   principal?: Principal;
   fetch?: typeof fetch;
+  /** Decode successful JSON responses. Stream bodies are always passed through. */
+  readJson?: (response: Response) => Promise<unknown>;
 }
 
 export interface RequestOptions {
@@ -2746,7 +2748,8 @@ export function createRuntimeClient(options: RuntimeClientOptions): RuntimeClien
       signal: request.signal,
     });
     if (!response.ok) throw await errorOf(response);
-    return operation.stream ? response : ((await response.json()) as unknown);
+    if (operation.stream) return response;
+    return options.readJson ? options.readJson(response) : (response.json() as Promise<unknown>);
   };
   const client: Record<string, unknown> = {};
   for (const operationId of Object.keys(OPERATIONS) as OperationId[]) {
