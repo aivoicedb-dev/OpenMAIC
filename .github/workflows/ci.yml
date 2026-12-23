@@ -730,3 +730,10 @@ jobs:
         run: >-
           docker run --rm --volume "$PWD/scripts:/smoke:ro" openmaic:ci
           node /smoke/smoke-test-local-parser.mjs
+
+      # The bundled database is for source checkouts. The image always gets a DATABASE_URL.
+      - name: The image has no PostgreSQL package
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          found="$(docker run --rm --user root openmaic:ci find / -xdev -name 'pg16-*')"
+          test -z "$found" || { echo "$found"; exit 1; }
