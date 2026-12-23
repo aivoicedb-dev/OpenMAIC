@@ -11,6 +11,18 @@
  */
 import { Type, type TObject, type TSchema } from 'typebox';
 
+import {
+  ClassroomChatId,
+  ClassroomChatPosition,
+  StartClassroomChatBody,
+  AskClassroomChatBody,
+  StopClassroomChatBody,
+  ResumeClassroomChatBody,
+  ClassroomChatFragment,
+  ClassroomChatSnapshot,
+  ClassroomChatEvent,
+  ClassroomChatStreamFrame,
+} from './schema/classroom-chats';
 import { Capabilities, CallerPrincipal, Principal } from './schema/capabilities';
 import {
   CaughtUpFrame,
@@ -62,6 +74,15 @@ import { NotificationFrame, ResourceChanged } from './schema/notifications';
  * types. A nested schema equal to one of these is written as a reference.
  */
 export const namedSchemas = {
+  ClassroomChatPosition,
+  StartClassroomChatBody,
+  AskClassroomChatBody,
+  StopClassroomChatBody,
+  ResumeClassroomChatBody,
+  ClassroomChatFragment,
+  ClassroomChatSnapshot,
+  ClassroomChatEvent,
+  ClassroomChatStreamFrame,
   ErrorBody,
   ResourceRef,
   CommandReceipt,
@@ -127,6 +148,7 @@ export interface OperationDefinition {
   errors: readonly number[];
 }
 
+const ClassroomChatParams = Type.Object({ id: ClassroomChatId });
 const GenerationParams = Type.Object({ id: GenerationId });
 const CourseParams = Type.Object({ id: CourseId });
 const FolderParams = Type.Object({ id: FolderId });
@@ -280,6 +302,83 @@ export const operations = {
     query: AfterSeqQuery,
     response: { kind: 'sse', frame: GenerationStreamFrame, description: 'The event stream' },
     errors: [400, 404, 429],
+  },
+  startClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats',
+    tag: 'classroom-chats',
+    summary: 'Open a classroom chat with its first question',
+    body: StartClassroomChatBody,
+    maxBodyBytes: SMALL_BODY_BYTES,
+    command: true,
+    response: receipt('Accepted'),
+    errors: [400, 403, 404, 409, 413, 429, 503],
+  },
+  askClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats/{id}/ask',
+    tag: 'classroom-chats',
+    summary: 'Commit the displayed position and ask the next question atomically',
+    params: ClassroomChatParams,
+    body: AskClassroomChatBody,
+    maxBodyBytes: SMALL_BODY_BYTES,
+    command: true,
+    response: receipt('Accepted'),
+    errors: [400, 403, 404, 409, 413, 429, 503],
+  },
+  stopClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats/{id}/stop',
+    tag: 'classroom-chats',
+    summary: 'Stop at the displayed position',
+    params: ClassroomChatParams,
+    body: StopClassroomChatBody,
+    maxBodyBytes: SMALL_BODY_BYTES,
+    command: true,
+    response: receipt('Accepted'),
+    errors: [400, 403, 404, 409, 413, 429, 503],
+  },
+  resumeClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats/{id}/resume',
+    tag: 'classroom-chats',
+    summary: 'Explicitly take control and continue from the committed position',
+    params: ClassroomChatParams,
+    body: ResumeClassroomChatBody,
+    maxBodyBytes: SMALL_BODY_BYTES,
+    command: true,
+    response: receipt('Accepted'),
+    errors: [400, 403, 404, 409, 413, 429, 503],
+  },
+  getClassroomChatSnapshot: {
+    method: 'GET',
+    path: '/v1/classroom-chats/{id}/snapshot',
+    tag: 'classroom-chats',
+    summary: 'Read the current turn at one sequence number',
+    params: ClassroomChatParams,
+    response: {
+      kind: 'json',
+      status: 200,
+      schema: ClassroomChatSnapshot,
+      description: 'The current turn and its playback position',
+    },
+    errors: [403, 404],
+  },
+  streamClassroomChatEvents: {
+    method: 'GET',
+    path: '/v1/classroom-chats/{id}/events',
+    tag: 'classroom-chats',
+    summary: 'Follow changes strictly after afterSeq without taking control',
+    description:
+      'Start at zero or the last applied sequence. Private records may leave gaps. Apply each frame atomically. On turn_started, trim the preceding turn to previousPosition before opening the new turn. On stopped, discard text beyond position. A null cutoff retains no answer text. On resync read a fresh snapshot. Disconnecting does not stop generation.',
+    params: ClassroomChatParams,
+    query: AfterSeqQuery,
+    response: {
+      kind: 'sse',
+      frame: ClassroomChatStreamFrame,
+      description: 'Ordered changes, caught_up and resync frames',
+    },
+    errors: [400, 403, 404, 429],
   },
   listCourses: {
     method: 'GET',

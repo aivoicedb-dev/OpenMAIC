@@ -3,10 +3,110 @@
  * TypeBox schemas in runtime/contract; do not edit.
  */
 
-export const CONTRACT_VERSION = '0.7.0';
+export const CONTRACT_VERSION = '0.8.0';
 
 export const IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
 export const PRINCIPAL_HEADER = 'x-openmaic-principal';
+
+export type ClassroomChatPosition = {
+  /** One-based conversation sequence. Zero is reserved for the initial read cursor. */
+  seq: number;
+  /** Zero-based event index in the original record at seq. Filtering private events leaves gaps. */
+  event: number;
+  /** UTF-16 units displayed within the source fragment, ending on a code point boundary. */
+  offset: number;
+};
+
+export type StartClassroomChatBody = {
+  courseId: string;
+  question: string;
+};
+
+export type AskClassroomChatBody = {
+  /** Sequence that opened this turn. Resuming preserves it. */
+  turnSeq: number;
+  /** Sequence of the latest control change. Output, heartbeats and progress do not advance it. */
+  controlSeq: number;
+  /** Last displayed position, or null before display starts. Receiving events does not advance it. */
+  position: ClassroomChatPosition | null;
+  question: string;
+};
+
+export type StopClassroomChatBody = {
+  /** Sequence that opened this turn. Resuming preserves it. */
+  turnSeq: number;
+  /** Sequence of the latest control change. Output, heartbeats and progress do not advance it. */
+  controlSeq: number;
+  /** Last displayed position, or null before display starts. Receiving events does not advance it. */
+  position: ClassroomChatPosition | null;
+};
+
+export type ResumeClassroomChatBody = {
+  /** Sequence that opened this turn. Resuming preserves it. */
+  turnSeq: number;
+  /** Sequence of the latest control change. Output, heartbeats and progress do not advance it. */
+  controlSeq: number;
+};
+
+export type ClassroomChatFragment = {
+  /** One-based conversation sequence. Zero is reserved for the initial read cursor. */
+  seq: number;
+  /** Zero-based event index in the original record at seq. Filtering private events leaves gaps. */
+  event: number;
+  messageId: string;
+  text: string;
+};
+
+export type ClassroomChatSnapshot = {
+  id: string;
+  /** One-based conversation sequence. Zero is reserved for the initial read cursor. */
+  seq: number;
+  /** Sequence that opened this turn. Resuming preserves it. */
+  turnSeq: number;
+  /** Sequence of the latest control change. Output, heartbeats and progress do not advance it. */
+  controlSeq: number;
+  status: 'running' | 'stopped' | 'interrupted' | 'generated';
+  /** Last displayed position, or null before display starts. Receiving events does not advance it. */
+  position: ClassroomChatPosition | null;
+  courseId: string;
+  question: string;
+  /** Current turn through seq. A stopped turn contains only text through position, with the final fragment clipped at offset. Null on a stopped turn means no answer text. */
+  fragments: ClassroomChatFragment[];
+};
+
+export type ClassroomChatEvent =
+  | {
+      type: 'turn_started';
+      phase: 'backlog' | 'live';
+      id: string;
+      /** One-based conversation sequence. Zero is reserved for the initial read cursor. */
+      seq: number;
+      /** Sequence that opened this turn. Resuming preserves it. */
+      turnSeq: number;
+      /** Sequence of the latest control change. Output, heartbeats and progress do not advance it. */
+      controlSeq: number;
+      question: string;
+      /** Final display cutoff of the preceding turn. Null on the first question or when no prior answer text was displayed. */
+      previousPosition: ClassroomChatPosition | null;
+    }
+  | {
+      id: string;
+      /** One-based conversation sequence. Zero is reserved for the initial read cursor. */
+      seq: number;
+      /** Sequence that opened this turn. Resuming preserves it. */
+      turnSeq: number;
+      /** Sequence of the latest control change. Output, heartbeats and progress do not advance it. */
+      controlSeq: number;
+      status: 'running' | 'stopped' | 'interrupted' | 'generated';
+      /** Last displayed position, or null before display starts. Receiving events does not advance it. */
+      position: ClassroomChatPosition | null;
+      type: 'turn';
+      phase: 'backlog' | 'live';
+      /** All new text in this change, in playback order. Empty for state-only changes. */
+      fragments: ClassroomChatFragment[];
+    };
+
+export type ClassroomChatStreamFrame = ClassroomChatEvent | CaughtUpFrame | ResyncFrame;
 
 /** Every non-2xx answer. */
 export type ErrorBody = {
@@ -21,7 +121,7 @@ export type ErrorBody = {
 /** Which resource: its kind and id. */
 export type ResourceRef = {
   /** The kind of resource a reference or notification names. */
-  type: 'generation' | 'course' | 'folder';
+  type: 'generation' | 'course' | 'folder' | 'classroom_chat';
   id: string;
 };
 
@@ -82,7 +182,7 @@ export type Capabilities = {
   contractVersion: string;
   /** The OpenMAIC release the runtime runs. */
   runtimeVersion: string;
-  /** Enabled features. Known names: generations, courses, folders, notifications. Ignore unknown ones. */
+  /** Enabled features. Known names: generations, courses, folders, notifications, classroom-chats. Ignore unknown ones. */
   features: string[];
   /** The principal of the request, and how it was authenticated. */
   principal: CallerPrincipal;
@@ -538,6 +638,48 @@ export const OPERATIONS = {
     command: false,
     stream: true,
   },
+  startClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats',
+    query: [],
+    command: true,
+    stream: false,
+  },
+  askClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats/{id}/ask',
+    query: [],
+    command: true,
+    stream: false,
+  },
+  stopClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats/{id}/stop',
+    query: [],
+    command: true,
+    stream: false,
+  },
+  resumeClassroomChat: {
+    method: 'POST',
+    path: '/v1/classroom-chats/{id}/resume',
+    query: [],
+    command: true,
+    stream: false,
+  },
+  getClassroomChatSnapshot: {
+    method: 'GET',
+    path: '/v1/classroom-chats/{id}/snapshot',
+    query: [],
+    command: false,
+    stream: false,
+  },
+  streamClassroomChatEvents: {
+    method: 'GET',
+    path: '/v1/classroom-chats/{id}/events',
+    query: ['afterSeq'],
+    command: false,
+    stream: true,
+  },
   listCourses: {
     method: 'GET',
     path: '/v1/courses',
@@ -654,6 +796,43 @@ export type StreamGenerationEventsInput = {
   afterSeq?: number;
 };
 
+export type StartClassroomChatInput = {
+  /** Chosen by the client, unique per intended action among all of the owner’s commands on this kind of resource. A command repeated with the same key is accepted only once and answers the original receipt; the key with another resource, action or body answers 409 IDEMPOTENCY_KEY_REUSED. A refused command does not use its key up. */
+  idempotencyKey: string;
+  body: StartClassroomChatBody;
+};
+
+export type AskClassroomChatInput = {
+  id: string;
+  /** Chosen by the client, unique per intended action among all of the owner’s commands on this kind of resource. A command repeated with the same key is accepted only once and answers the original receipt; the key with another resource, action or body answers 409 IDEMPOTENCY_KEY_REUSED. A refused command does not use its key up. */
+  idempotencyKey: string;
+  body: AskClassroomChatBody;
+};
+
+export type StopClassroomChatInput = {
+  id: string;
+  /** Chosen by the client, unique per intended action among all of the owner’s commands on this kind of resource. A command repeated with the same key is accepted only once and answers the original receipt; the key with another resource, action or body answers 409 IDEMPOTENCY_KEY_REUSED. A refused command does not use its key up. */
+  idempotencyKey: string;
+  body: StopClassroomChatBody;
+};
+
+export type ResumeClassroomChatInput = {
+  id: string;
+  /** Chosen by the client, unique per intended action among all of the owner’s commands on this kind of resource. A command repeated with the same key is accepted only once and answers the original receipt; the key with another resource, action or body answers 409 IDEMPOTENCY_KEY_REUSED. A refused command does not use its key up. */
+  idempotencyKey: string;
+  body: ResumeClassroomChatBody;
+};
+
+export type GetClassroomChatSnapshotInput = {
+  id: string;
+};
+
+export type StreamClassroomChatEventsInput = {
+  id: string;
+  /** Send only what comes after this sequence number. A reconnecting EventSource sends `Last-Event-ID` instead, which takes precedence. */
+  afterSeq?: number;
+};
+
 export type ListCoursesInput = {
   /** How many courses a page holds. */
   limit?: number;
@@ -754,6 +933,33 @@ export interface RuntimeClient {
   /** GET /v1/generations/{id}/events: A generation's ordered events after `afterSeq`, then live. Each frame's data is a GenerationStreamFrame. */
   streamGenerationEvents(
     input: StreamGenerationEventsInput,
+    options?: RequestOptions,
+  ): Promise<Response>;
+  /** POST /v1/classroom-chats: Open a classroom chat with its first question. */
+  startClassroomChat(
+    input: StartClassroomChatInput,
+    options?: RequestOptions,
+  ): Promise<CommandReceipt>;
+  /** POST /v1/classroom-chats/{id}/ask: Commit the displayed position and ask the next question atomically. */
+  askClassroomChat(input: AskClassroomChatInput, options?: RequestOptions): Promise<CommandReceipt>;
+  /** POST /v1/classroom-chats/{id}/stop: Stop at the displayed position. */
+  stopClassroomChat(
+    input: StopClassroomChatInput,
+    options?: RequestOptions,
+  ): Promise<CommandReceipt>;
+  /** POST /v1/classroom-chats/{id}/resume: Explicitly take control and continue from the committed position. */
+  resumeClassroomChat(
+    input: ResumeClassroomChatInput,
+    options?: RequestOptions,
+  ): Promise<CommandReceipt>;
+  /** GET /v1/classroom-chats/{id}/snapshot: Read the current turn at one sequence number. */
+  getClassroomChatSnapshot(
+    input: GetClassroomChatSnapshotInput,
+    options?: RequestOptions,
+  ): Promise<ClassroomChatSnapshot>;
+  /** GET /v1/classroom-chats/{id}/events: Follow changes strictly after afterSeq without taking control. Each frame's data is a ClassroomChatStreamFrame. */
+  streamClassroomChatEvents(
+    input: StreamClassroomChatEventsInput,
     options?: RequestOptions,
   ): Promise<Response>;
   /** GET /v1/courses: The courses the owner may read, last changed first, in pages. */

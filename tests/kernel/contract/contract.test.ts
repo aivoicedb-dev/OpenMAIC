@@ -16,6 +16,92 @@ import type { GenerationRunSnapshot } from '@/lib/server/generation/run/types';
 const entries = Object.entries(operations) as [string, OperationDefinition][];
 
 describe('runtime contract', () => {
+  it('separates classroom chat playback from control and event delivery', () => {
+    const start = { courseId: 'course', question: 'Why?' };
+    expect(Value.Check(operations.startClassroomChat.body, start)).toBe(true);
+    for (const extra of [{ question: ' ' }, { history: [] }, { controllerId: 'client' }]) {
+      expect(Value.Check(operations.startClassroomChat.body, { ...start, ...extra })).toBe(false);
+    }
+    const control = { turnSeq: 1, controlSeq: 2 };
+    const position = { seq: 3, event: 0, offset: 1 };
+    expect(Value.Check(operations.resumeClassroomChat.body, control)).toBe(true);
+    expect(Value.Check(operations.resumeClassroomChat.body, { ...control, position })).toBe(false);
+    expect(Value.Check(operations.stopClassroomChat.body, { ...control, position: null })).toBe(
+      true,
+    );
+    const ask = { ...control, position, question: 'And then?' };
+    expect(Value.Check(operations.askClassroomChat.body, ask)).toBe(true);
+    expect(
+      Value.Check(operations.askClassroomChat.body, {
+        ...ask,
+        position: { ...position, offset: -1 },
+      }),
+    ).toBe(false);
+    const frame = {
+      ...control,
+      type: 'turn',
+      id: 'chat',
+      seq: 3,
+      status: 'running',
+      phase: 'live',
+      position: null,
+      fragments: [
+        { seq: 3, event: 0, messageId: 'm', text: 'a' },
+        { seq: 3, event: 2, messageId: 'm', text: 'b' },
+      ],
+    };
+    expect(Value.Check(operations.streamClassroomChatEvents.response.frame, frame)).toBe(true);
+    expect(
+      Value.Check(operations.streamClassroomChatEvents.response.frame, {
+        ...frame,
+        executionId: 'private',
+      }),
+    ).toBe(false);
+  });
+
+  it('requires a question and the previous display cutoff when opening a turn', () => {
+    const stream = operations.streamClassroomChatEvents.response.frame;
+    const first = {
+      type: 'turn_started',
+      phase: 'backlog',
+      id: 'chat',
+      seq: 1,
+      turnSeq: 1,
+      controlSeq: 1,
+      question: 'Why?',
+      previousPosition: null,
+    };
+    const next = {
+      ...first,
+      phase: 'live',
+      seq: 5,
+      turnSeq: 5,
+      controlSeq: 5,
+      question: 'How?',
+      previousPosition: { seq: 3, event: 2, offset: 1 },
+    };
+    expect(Value.Check(stream, first)).toBe(true);
+    expect(Value.Check(stream, next)).toBe(true);
+    for (const field of ['question', 'previousPosition', 'seq', 'controlSeq', 'turnSeq'] as const) {
+      expect(
+        Value.Check(stream, {
+          ...next,
+          [field]: field === 'question' || field === 'previousPosition' ? undefined : 0,
+        }),
+      ).toBe(false);
+    }
+    expect(
+      Value.Check(stream, { ...next, previousPosition: { ...next.previousPosition, seq: 0 } }),
+    ).toBe(false);
+    expect(Value.Check(stream, { ...next, position: next.previousPosition })).toBe(false);
+  });
+
+  it('documents owner contention on all four classroom chat commands', () => {
+    const commands = entries.filter(([, op]) => op.tag === 'classroom-chats' && op.command);
+    expect(commands).toHaveLength(4);
+    for (const [, op] of commands) expect(op.errors).toContain(503);
+  });
+
   it('commits the OpenAPI document the schemas generate', () => {
     // The exact bytes (formatting included) are checked by `pnpm check:runtime-contract`.
     expect(openapi).toEqual(buildOpenApi());

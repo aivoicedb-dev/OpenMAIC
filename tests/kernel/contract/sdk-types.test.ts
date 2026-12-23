@@ -26,6 +26,15 @@ type Checks = {
   >;
 };
 type SdkTypes = {
+  ClassroomChatPosition: Sdk.ClassroomChatPosition;
+  StartClassroomChatBody: Sdk.StartClassroomChatBody;
+  AskClassroomChatBody: Sdk.AskClassroomChatBody;
+  StopClassroomChatBody: Sdk.StopClassroomChatBody;
+  ResumeClassroomChatBody: Sdk.ResumeClassroomChatBody;
+  ClassroomChatFragment: Sdk.ClassroomChatFragment;
+  ClassroomChatSnapshot: Sdk.ClassroomChatSnapshot;
+  ClassroomChatEvent: Sdk.ClassroomChatEvent;
+  ClassroomChatStreamFrame: Sdk.ClassroomChatStreamFrame;
   ErrorBody: Sdk.ErrorBody;
   ResourceRef: Sdk.ResourceRef;
   CommandReceipt: Sdk.CommandReceipt;
